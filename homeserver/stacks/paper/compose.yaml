@@ -8,8 +8,14 @@
 # - Test issue now: bash homeserver/scripts/stack.sh up paper, then
 #   docker exec paper-builder-1 python /app/paper.py run
 
+# Every container keeps at most 3 log files of 10 MB (cleanup rule, Dec 2026).
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
 services:
   paper-tailscale:
+    logging: *default-logging
     image: tailscale/tailscale:v1.102.5
     hostname: paper
     environment:
@@ -24,6 +30,7 @@ services:
 
   # The phone page and EPUBs, read-only, on the paper Tailscale name only.
   web:
+    logging: *default-logging
     image: nginx:1.27-alpine
     network_mode: service:paper-tailscale
     depends_on: [paper-tailscale]

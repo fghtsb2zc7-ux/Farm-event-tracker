@@ -10,8 +10,14 @@
 # Shopify keys: ~/ServerData/secrets/scannotes/shopify.env (on this Mac only, never in GitHub).
 # Interim home until the lab's QNAP is ready.
 
+# Every container keeps at most 3 log files of 10 MB (cleanup rule, Dec 2026).
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
 services:
   scannotes-tailscale:
+    logging: *default-logging
     image: tailscale/tailscale:v1.102.5
     hostname: scannotes
     environment:
@@ -25,10 +31,16 @@ services:
     networks:
       default:
         aliases: [scan-notes]                        # the app shares this container's network: scan-notes:8090
+      # 0.10.0 transfer workers: Scan Notes can't list networks itself (it uses this container's
+      # network), so this container joins the three private worker networks for it. The app
+      # reaches each worker at the fixed address in TRANSFER_*_URL below.
+      rc_pro: {}
+      rc_regular: {}
+      rc_lan: {}
     restart: unless-stopped
 
   scan-notes:
-    image: scan-notes:${SCAN_NOTES_VERSION:-0.8.0}  # release 0.8.0 (b0390c4), built Nov 14 2026; set in .env next to this file
+    image: scan-notes:${SCAN_NOTES_VERSION:-0.11.0} # ATF 0.11.0 (056e30a, fghtsb2zc7-ux/atf), built Dec 5 2026; set in .env next to this file
     network_mode: service:scannotes-tailscale
     user: "501:20"                                   # owns ~/ServerData on this Mac
     env_file:
@@ -43,16 +55,147 @@ services:
     environment:
       TZ: America/Toronto
       SYNC_START_DATE: ${SYNC_START_DATE:-}
+      # 0.10.4+: only these senders may pass the visitor's address (Cf-Connecting-Ip) for the sign-in
+      # limits. The tunnel container has no fixed address here; this is its network (scannotes_default),
+      # which holds only this stack's containers. Tailnet visits arrive from 127.0.0.1 and are unaffected.
+      TRUSTED_PROXY_IPS: 172.19.0.0/16
+      # 0.9.0 transfers (deploy/TRANSFERS.md). The NAS share is /nas; order folders are /nas/WORKING.
+      # There is no NAS at home: nas-mount waits and /nas stays empty, so transfers just wait.
+      SCAN_NOTES_DELIVERY_BASE: /nas
+      TRANSFER_PRO_URL: http://172.30.90.11:5572
+      TRANSFER_REGULAR_URL: http://172.30.91.11:5572
+      TRANSFER_LAN_URL: http://172.30.92.11:5572
+      TRANSFER_RC_DIR: /rc
     volumes:
       - ${SERVERDATA}/scannotes/data:/pb/pb_data
-      # Order folders for the "To send" queue. Delivery is off on this Mac, so this is an empty
-      # placeholder (read-only): "Check folders now" finds nothing instead of an error. When delivery
-      # is set up, point this at the WORKING share and drop :ro (see DELIVERY.md).
+      # 0.8 order folders (empty placeholder, read-only). 0.9.0+ uses /nas/WORKING instead; kept
+      # for the old FileBrowser links (DELIVERY.md, last section).
       - ${SERVERDATA}/scannotes/orders:/orders:ro
+      # The NAS share as mounted by nas-mount (inside the Colima VM at /mnt/scannotes-nas).
+      - type: bind
+        source: /mnt/scannotes-nas
+        target: /nas
+        bind: { propagation: rslave, create_host_path: true }
+      # Only each worker's rc password file, read-only.
+      - ${SERVERDATA}/scannotes/transfer/pro/rc:/rc/pro:ro
+      - ${SERVERDATA}/scannotes/transfer/regular/rc:/rc/regular:ro
+      - ${SERVERDATA}/scannotes/transfer/lan/rc:/rc/lan:ro
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
     restart: unless-stopped
+
+  # 0.9.0: mounts the NAS share for the others (retries every 20 s). No NAS at home, so
+  # ~/ServerData/secrets/scannotes/nas.env is absent on purpose: it says so in its log and waits
+  # (it shows "unhealthy"; that's expected here).
+  nas-mount:
+    image: scan-notes-nasmount:${SCAN_NOTES_VERSION:-0.11.0}
+    restart: unless-stopped
+    cap_add: [SYS_ADMIN, DAC_READ_SEARCH]
+    security_opt: ["apparmor:unconfined"]
+    env_file:
+      - path: ${SERVERDATA}/secrets/scannotes/nas.env
+        required: false                              # NAS_IP, NAS_SHARE, NAS_USER, NAS_PASSWORD
+    environment:
+      NAS_UID: "501"                                 # same user as scan-notes (501:20)
+      NAS_GID: "20"
+    volumes:
+      - type: bind
+        source: /mnt/scannotes-nas
+        target: /nas
+        bind: { propagation: rshared, create_host_path: true }
+      - type: bind
+        source: /mnt/scannotes-nas-ro
+        target: /nas-ro
+        bind: { propagation: rshared, create_host_path: true }
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ' /nas cifs ' /proc/self/mounts && grep -q ' /nas-ro cifs ' /proc/self/mounts"]
+      interval: 30s
+      timeout: 5s
+      retries: 2
+    networks: [nas_out]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  # 0.9.0 transfer workers: stock rclone (pinned by digest, as build-release.sh does), started by
+  # config/rcd.sh (from the release). Settings/passwords in ~/ServerData/scannotes/transfer/<lane>/.
+  transfer-pro:                                      # upload lane to R2; reads the NAS only
+    image: rclone/rclone:1.72.0@sha256:0eb18825ac9732c21c11d654007170572bbd495352bb6dbb624f18e4f462c496
+    restart: unless-stopped
+    user: "501:20"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    entrypoint: ["/bin/sh", "/rcd.sh"]
+    environment:
+      RC_ADDR: "172.30.90.11:5572"
+      XDG_CACHE_HOME: /tmp
+    volumes:
+      - ${STACK_CONFIG}/rcd.sh:/rcd.sh:ro
+      - ${SERVERDATA}/scannotes/transfer/pro/conf:/config
+      - ${SERVERDATA}/scannotes/transfer/pro/rc:/rc
+      - type: bind
+        source: /mnt/scannotes-nas-ro
+        target: /nas
+        read_only: true
+        bind: { propagation: rslave, create_host_path: true }
+    networks:
+      rc_pro: { ipv4_address: 172.30.90.11 }
+      cloud_out: {}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  transfer-regular:                                  # the same, regular lane
+    image: rclone/rclone:1.72.0@sha256:0eb18825ac9732c21c11d654007170572bbd495352bb6dbb624f18e4f462c496
+    restart: unless-stopped
+    user: "501:20"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    entrypoint: ["/bin/sh", "/rcd.sh"]
+    environment:
+      RC_ADDR: "172.30.91.11:5572"
+      XDG_CACHE_HOME: /tmp
+    volumes:
+      - ${STACK_CONFIG}/rcd.sh:/rcd.sh:ro
+      - ${SERVERDATA}/scannotes/transfer/regular/conf:/config
+      - ${SERVERDATA}/scannotes/transfer/regular/rc:/rc
+      - type: bind
+        source: /mnt/scannotes-nas-ro
+        target: /nas
+        read_only: true
+        bind: { propagation: rslave, create_host_path: true }
+    networks:
+      rc_regular: { ipv4_address: 172.30.91.11 }
+      cloud_out: {}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  transfer-lan:                                      # lab network lane (stations, NAS zips)
+    image: rclone/rclone:1.72.0@sha256:0eb18825ac9732c21c11d654007170572bbd495352bb6dbb624f18e4f462c496
+    restart: unless-stopped
+    user: "501:20"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    entrypoint: ["/bin/sh", "/rcd.sh"]
+    environment:
+      RC_ADDR: "172.30.92.11:5572"
+      XDG_CACHE_HOME: /tmp
+    volumes:
+      - ${STACK_CONFIG}/rcd.sh:/rcd.sh:ro
+      - ${SERVERDATA}/scannotes/transfer/lan/conf:/config
+      - ${SERVERDATA}/scannotes/transfer/lan/rc:/rc
+      - type: bind
+        source: /mnt/scannotes-nas
+        target: /nas
+        bind: { propagation: rslave, create_host_path: true }
+    networks:
+      rc_lan: { ipv4_address: 172.30.92.11 }
+      lan_out: {}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
 
   # Client downloads for the delivery queue: FileBrowser Quantum serves the share links Scan Notes
   # creates on Send. Tailnet only (https://scannotes.taild086ea.ts.net:8443, see config/serve.json);
@@ -81,6 +224,7 @@ services:
   # scannotes.kieranfehr.com to http://scan-notes:8090 only (set in the Cloudflare dashboard).
   # Turn it off: docker stop scannotes-cloudflared-1 (or delete the tunnel in Cloudflare).
   cloudflared:
+    logging: *default-logging
     image: cloudflare/cloudflared:2026.10.3
     command: tunnel --no-autoupdate --metrics 0.0.0.0:20241 run
     ports:
@@ -91,3 +235,19 @@ services:
     depends_on:
       - scan-notes
     restart: unless-stopped
+
+# 0.9.0: one private network per transfer worker, with no way out ("internal"). Only that worker
+# and the scannotes-tailscale container (whose network Scan Notes uses) join it.
+networks:
+  rc_pro:
+    internal: true
+    ipam: { config: [ { subnet: 172.30.90.0/24 } ] }
+  rc_regular:
+    internal: true
+    ipam: { config: [ { subnet: 172.30.91.0/24 } ] }
+  rc_lan:
+    internal: true
+    ipam: { config: [ { subnet: 172.30.92.0/24 } ] }
+  cloud_out: {}                                      # internet, for R2
+  lan_out: {}                                        # lab network, for the stations
+  nas_out: {}                                        # the NAS
