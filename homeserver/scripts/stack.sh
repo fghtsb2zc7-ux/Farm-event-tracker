@@ -45,6 +45,15 @@ prepare() {
 
 docker_ready() { docker info >/dev/null 2>&1; }
 
+# Public websites and the Cloudflare tunnel meet on one shared network, "tunnel_sites". It is
+# "internal" (no way out to the internet) and holds only the tunnel and the sites' web servers,
+# never an app's own network. Made here so any stack that uses it can start first.
+ensure_shared_networks() {
+  if grep -q 'tunnel_sites' "$HS/stacks/$1/compose.yaml" && ! docker network inspect tunnel_sites >/dev/null 2>&1; then
+    docker network create --internal tunnel_sites >/dev/null && echo "Made the shared network tunnel_sites."
+  fi
+}
+
 # Starts a stack; one with no services yet (only examples) just has anything left over stopped.
 start_stack() {
   if [[ -z "$(compose "$1" config --services 2>/dev/null)" ]]; then
@@ -67,7 +76,7 @@ case "$CMD" in
   up)
     [[ -n "$STACK" ]] || usage; need_docker
     for s in $(targets "$STACK"); do
-      echo "Starting $s..."; prepare "$s"; start_stack "$s"
+      echo "Starting $s..."; prepare "$s"; ensure_shared_networks "$s"; start_stack "$s"
     done ;;
   down)
     [[ -n "$STACK" ]] || usage; need_docker

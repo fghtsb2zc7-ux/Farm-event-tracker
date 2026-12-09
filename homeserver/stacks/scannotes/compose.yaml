@@ -234,11 +234,17 @@ services:
         required: true
     depends_on:
       - scan-notes
+    # default: reaches Scan Notes and the internet. tunnel_sites: the internal network shared
+    # only with public websites' web servers (labtracker-site), never with Scan Notes.
+    networks: [default, tunnel_sites]
     restart: unless-stopped
 
 # 0.9.0: one private network per transfer worker, with no way out ("internal"). Only that worker
 # and the scannotes-tailscale container (whose network Scan Notes uses) join it.
 networks:
+  default: {}
+  tunnel_sites:
+    external: true   # made by homeserver/scripts/stack.sh (internal, shared with public sites)
   rc_pro:
     internal: true
     ipam: { config: [ { subnet: 172.30.90.0/24 } ] }

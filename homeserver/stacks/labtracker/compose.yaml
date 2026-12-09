@@ -1,0 +1,138 @@
+# Film Lab Tracker storefront: https://labtracker.kieranfehr.com (public, no Cloudflare Access).
+# Adapted from site/deploy/compose.yaml in fehrkieran11-code/film-lab-tracker-commercial (made
+# for Cosmos) to run on this Mac mini like the other stacks:
+#   bash homeserver/scripts/stack.sh up labtracker
+#
+#   labtracker-prepare     runs once: lets the publisher write to the site volume
+#   labtracker-publisher   every 5 minutes takes site/ from the repo's main branch, builds it
+#                          and puts it live. A failed build leaves the last good one up.
+#   labtracker-site        nginx on 8080, the storefront
+#
+# Networks (nothing is published on the Mac, no ports):
+#   - labtracker-site is ONLY on "tunnel_sites", the internal network it shares with the
+#     Cloudflare tunnel container (scannotes-cloudflared-1), which reaches it as
+#     http://labtracker-site:8080. It has no internet access and can't see Scan Notes, FileBrowser
+#     or any other app: they are on their own networks.
+#   - the publisher is on this stack's own network, which has internet access for GitHub only
+#     because it needs it; it shares nothing but the site volume with nginx (read-only there).
+# The read-only GitHub token (Contents: Read-only on that one repo) is in
+# ~/ServerData/secrets/labtracker-site/token.env (mode 600), never in this repo.
+# Save or replace it with: bash homeserver/scripts/save-labtracker-token.sh
+
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+
+  prepare:
+    image: alpine/git:latest
+    container_name: labtracker-prepare
+    logging: *default-logging
+    restart: "no"
+    user: "0:0"
+    volumes:
+      - site:/srv
+    entrypoint: ["/bin/sh", "-c", "chown 1000:1000 /srv"]
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt:
+      - no-new-privileges:true
+
+  publisher:
+    image: alpine/git:latest
+    container_name: labtracker-publisher
+    logging: *default-logging
+    restart: unless-stopped
+    user: "1000:1000"
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    env_file:
+      - path: ${SERVERDATA}/secrets/labtracker-site/token.env   # LABTRACKER_SITE_TOKEN=...
+        required: true
+    environment:
+      - REPO=fehrkieran11-code/film-lab-tracker-commercial
+      - BRANCH=main
+      - HOME=/tmp
+    volumes:
+      - site:/srv
+    networks: [default]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        GITHUB_TOKEN="$$LABTRACKER_SITE_TOKEN"; export GITHUB_TOKEN
+        git config --global --add safe.directory /srv/source
+        # The token reaches git through a helper, so it is never written to disk.
+        git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$$GITHUB_TOKEN"; }; f'
+        last=""
+        while true; do
+          if [ ! -d /srv/source/.git ]; then
+            rm -rf /srv/source
+            if git clone -q --depth 1 --filter=blob:none --sparse --branch "$$BRANCH" "https://github.com/$$REPO.git" /srv/source &&
+               git -C /srv/source sparse-checkout set site; then
+              echo "$$(date) copied $$REPO"
+            else
+              echo "$$(date) can't reach $$REPO: check the token (Contents: Read-only on that repo)"
+              rm -rf /srv/source; sleep 300; continue
+            fi
+          fi
+          cd /srv/source
+          if git fetch -q --depth 1 origin "$$BRANCH"; then
+            git reset -q --hard FETCH_HEAD
+            now=$$(git rev-parse HEAD)
+            if [ "$$now" != "$$last" ] || [ ! -f /srv/public/index.html ]; then
+              if sh site/build.sh >/tmp/build.log 2>&1; then
+                rm -rf /srv/nginx.new /srv/public.new &&
+                cp -R site/deploy/nginx /srv/nginx.new && cp -R site/dist /srv/public.new &&
+                rm -rf /srv/nginx /srv/public.old &&
+                mv /srv/nginx.new /srv/nginx &&
+                { [ ! -d /srv/public ] || mv /srv/public /srv/public.old; } &&
+                mv /srv/public.new /srv/public && rm -rf /srv/public.old &&
+                echo "$$(date) published $$(git rev-parse --short HEAD)"
+              else
+                echo "$$(date) build failed, live site unchanged:"; cat /tmp/build.log
+              fi
+              last=$$now
+            fi
+          else
+            echo "$$(date) GitHub not reachable, live site unchanged"
+          fi
+          sleep 300
+        done
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  live:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    container_name: labtracker-site
+    logging: *default-logging
+    restart: unless-stopped
+    volumes:
+      - site:/srv:ro
+    # Waits for the publisher's first build, then serves it.
+    entrypoint: ["/bin/sh", "-c", "until [ -f /srv/nginx/nginx.conf ] && [ -f /srv/public/index.html ]; do sleep 5; done; exec nginx -c /srv/nginx/nginx.conf -g 'daemon off;'"]
+    expose:
+      - "8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [tunnel_sites]
+
+volumes:
+  site:
+    name: labtracker-site
+
+networks:
+  default: {}
+  tunnel_sites:
+    external: true   # made by stack.sh; shared only with the Cloudflare tunnel container
