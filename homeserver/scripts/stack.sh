@@ -6,7 +6,7 @@
 #   bash homeserver/scripts/stack.sh logs <stack>      its recent log
 #   bash homeserver/scripts/stack.sh restart <stack> [<service>...]   restart without changing anything
 #   bash homeserver/scripts/stack.sh update <stack>    newer images, with automatic roll back (update.sh)
-# <stack> can be "all". "boot" starts Colima and then every stack (the login job runs this).
+# <stack> can be "all". "boot" starts Colima and then every stack not in NOT_AT_BOOT (the login job runs this).
 
 set -euo pipefail
 
@@ -14,6 +14,12 @@ HS="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 export SERVERDATA="${SERVERDATA:-$HOME/ServerData}"
 TS_KEY_FILE="$SERVERDATA/secrets/ts-authkey"
+
+# Turned off in December 2026. "boot" leaves these stopped; "up <stack>" still starts them.
+NOT_AT_BOOT="photos paper"
+# Scan Notes is retired, but its stack holds the Cloudflare tunnel for labtracker.kieranfehr.com.
+# "up scannotes" (also used by the watchdog) starts only this. Empty it to start all of Scan Notes.
+SCANNOTES_ONLY="cloudflared"
 
 usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
@@ -59,6 +65,8 @@ start_stack() {
   if [[ -z "$(compose "$1" config --services 2>/dev/null)" ]]; then
     compose "$1" down --remove-orphans 2>/dev/null || true
     echo "$1 has no services yet."
+  elif [[ "$1" == scannotes && -n "$SCANNOTES_ONLY" ]]; then
+    compose "$1" up -d --no-deps "$SCANNOTES_ONLY"
   else
     compose "$1" up -d --remove-orphans
   fi
@@ -104,6 +112,7 @@ case "$CMD" in
     for _ in $(seq 1 60); do docker_ready && break; sleep 2; done
     need_docker
     for s in $(all_stacks); do
+      if [[ " $NOT_AT_BOOT " == *" $s "* ]]; then echo "$(date '+%Y-%m-%d %H:%M:%S')  Skipping $s (NOT_AT_BOOT)"; continue; fi
       echo "$(date '+%Y-%m-%d %H:%M:%S')  Starting $s"
       ( prepare "$s" && start_stack "$s" ) || echo "$(date '+%Y-%m-%d %H:%M:%S')  Problem: $s didn't start"
     done
