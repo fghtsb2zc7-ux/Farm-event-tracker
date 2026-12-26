@@ -20,6 +20,7 @@ The backup uses [restic](https://restic.net), a free, open-source backup program
 | PocketBase's own | Each app's database, as a zip | Inside each app's folder, e.g. `~/FarmLog/pb_data/backups` (on the Mac's own disk) | 3:00 am farm, 3:15 am shop, kept 14 days |
 | This one (restic) | Each app's whole data folder, including those zips | ServerBackup drive, encrypted | 3:45 am, kept up to a year |
 | The rest of the Mac (restic) | Home folder, apps, settings and Docker's data | ServerBackup drive, encrypted | Right after the apps' data, kept up to a year |
+| Second copy (restic) | The newest of the two above, the password vault, and two one-off archives | **SecondBackup** drive, encrypted with the same password | Last, every night. Keeps 7 days, 4 weeks and 3 months |
 
 Time Machine was turned off in December 2026, and its backups were deleted. The nightly backup covers the same files.
 
@@ -28,7 +29,7 @@ Time Machine was turned off in December 2026, and its backups were deleted. The 
 - Movies, shows and music in `~/ServerData/media`, caches, the Trash, and Docker's images (they can be downloaded or built again).
 - A few files only macOS itself can read, such as Wi-Fi and Bluetooth records. The log lists them.
 
-**This is the only backup, on one drive.** If that drive is lost or breaks, there's no second copy.
+**Both drives sit next to the Mac.** The second one covers you if the ServerBackup drive breaks, but not for theft, fire or a power surge. It's also smaller, so older history is only on ServerBackup.
 
 3:45 am is after the apps' own zips are made, so the backup always holds a fresh, consistent copy, and it finishes before the nightly update restarts the apps at 4:10.
 
@@ -82,7 +83,7 @@ export RESTIC_REPOSITORY=/Volumes/ServerBackup/restic RESTIC_PASSWORD_FILE=~/Ser
 
 1. **See the backups:**
    `restic snapshots`
-   The tag says what each one holds: `nightly` is the apps' data, `mac` is the rest of the Mac, and `vault` is the password vault. Always give the tag with `latest`, as below, or you may get the wrong kind.
+   The tag says what each one holds: `nightly` is the apps' data, `mac` is the rest of the Mac, and `vault` is the password vault. `from-time-machine-2026-12-11` and `old-windows-drive` are one-off archives that are never cleared out. Always give the tag with `latest`, as below, or you may get the wrong kind.
 2. **Get an app's files back into a separate folder, without touching the live app:**
    `restic restore latest --tag nightly --target ~/Desktop/restored --include ~/ShopLog/pb_data`
    Use a snapshot's ID instead of `latest` for an older night. The files land in `~/Desktop/restored/Users/…`.
@@ -98,6 +99,8 @@ export RESTIC_REPOSITORY=/Volumes/ServerBackup/restic RESTIC_PASSWORD_FILE=~/Ser
 
 If the Mac mini itself is lost: set up a new Mac with [MAC-MINI-SETUP.md](MAC-MINI-SETUP.md), install restic, plug in the drive, save the password into `~/ServerData/secrets/restic-password`, and use step 4 above for each app and step 3 for everything else. This backup can't rebuild a whole Mac in one go the way Time Machine could.
 
+**If the ServerBackup drive breaks,** use the second copy: put `/Volumes/SecondBackup/restic` in the `export` line above instead, and everything else is the same.
+
 ## When the drive gets full
 
 You'll get a text at 80%. The backup has the whole 500 GB drive. When it fills:
@@ -111,7 +114,8 @@ You'll get a text at 80%. The backup has the whole 500 GB drive. When it fills:
 |---|---|
 | See whether backups are running | `bash homeserver/backup/enable-backup.sh --status` |
 | Back up right now | `bash homeserver/backup/backup.sh` |
+| Update the second copy right now | `bash homeserver/backup/second-copy.sh` |
 | Read the full history | `~/AppHub/logs/backup.log` |
 | Get a file back | See **Getting something back** above |
 | Turn the nightly backup off | `bash homeserver/backup/enable-backup.sh --off` (turn it on again by running it without `--off`) |
-| Unplug the drive | Eject **ServerBackup** in Finder first. A night without the drive is skipped, and you get a text. |
+| Unplug the drive | Eject **ServerBackup** or **SecondBackup** in Finder first. A night without the drive is skipped, and you get a text. |

@@ -9,7 +9,8 @@
 #     Then mac-backup.sh adds the rest of this Mac.
 #  4. Keeps 14 daily, 8 weekly and 12 monthly copies and frees the space of older ones.
 #  5. On Sundays, checks that a sample of the backup can still be read back.
-#  6. Texts you if anything fails or the drive is over 80% full.
+#  6. Copies the newest backups to a second drive, SecondBackup (second-copy.sh).
+#  7. Texts you if anything fails or the drive is over 80% full.
 #
 # Everything is written to ~/AppHub/logs/backup.log. Safe to run by hand any time:
 #   bash homeserver/backup/backup.sh
@@ -119,5 +120,9 @@ USED="$(df -P "$DRIVE" | awk 'NR==2 {gsub("%","",$5); print $5}')"
 if [[ -n "$USED" ]] && (( USED > FULL_PERCENT )); then
   alert "the ServerBackup drive is ${USED}% full. Time to get a bigger drive (see docs/BACKUPS.md)."
 fi
+
+# ---- A second copy, on another drive -------------------------------------------------------------
+if OUT="$(bash "$REPO/homeserver/backup/second-copy.sh" 2>&1)"; then log "$OUT"
+else log "$OUT"; alert "the second copy of the backup had a problem. The main backup isn't affected. See ~/AppHub/logs/backup.log"; fi
 
 log "Done. ServerBackup drive is ${USED:-?}% full."
