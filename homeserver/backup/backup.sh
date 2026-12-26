@@ -6,6 +6,7 @@
 #  3. Backs up the Farm Log, the shop, the App Hub (once set up), ~/ServerData and Jellyfin's settings.
 #     Not the movies, shows and music in ~/ServerData/media (too big; you can get them again), nor the
 #     photo library's thumbnails and converted videos (Immich makes them again from the originals).
+#     Then mac-backup.sh adds the rest of this Mac.
 #  4. Keeps 14 daily, 8 weekly and 12 monthly copies and frees the space of older ones.
 #  5. On Sundays, checks that a sample of the backup can still be read back.
 #  6. Texts you if anything fails or the drive is over 80% full.
@@ -92,6 +93,10 @@ if ! OUT="$(restic backup --retry-lock 10m --no-scan --tag nightly \
   exit 1
 fi
 echo "$OUT" | grep -E '^(Added to the repository|processed|snapshot)' | sed 's/^/    /' >> "$LOG"
+
+# ---- The rest of this Mac ------------------------------------------------------------------------
+if OUT="$(bash "$REPO/homeserver/backup/mac-backup.sh" 2>&1)"; then log "$OUT"
+else log "$OUT"; alert "the backup of the rest of this Mac had a problem. See ~/AppHub/logs/backup.log"; fi
 
 # ---- Keep 14 daily, 8 weekly, 12 monthly ---------------------------------------------------------
 if ! OUT="$(restic forget --tag nightly --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1)"; then

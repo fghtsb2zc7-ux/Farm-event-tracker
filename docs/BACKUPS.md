@@ -1,9 +1,10 @@
-# Backups: an encrypted copy of every app's data, every night
+# Backups: an encrypted copy of the whole Mac mini, every night
 
 About 10 minutes, once. After that the Mac mini backs itself up every night to the **ServerBackup** drive, and texts you only if something goes wrong.
 
 **What it does**
 - Every night at 3:45 am, copies the Farm Log, Rough Cut Dezigns Orders, the App Hub (once it's set up) and `~/ServerData` (data for services added later) to the ServerBackup drive.
+- Then copies the rest of the Mac: your home folder, apps, settings, and what's stored inside Docker.
 - Only changes are copied, so each night takes seconds and very little space.
 - Everything on the drive is encrypted. Without the password, nobody can read it, including you, so keep a copy of the password off the Mac (step 2).
 - Keeps a copy from each of the last 14 days, 8 weeks and 12 months, and clears out older ones.
@@ -18,7 +19,16 @@ The backup uses [restic](https://restic.net), a free, open-source backup program
 |---|---|---|---|
 | PocketBase's own | Each app's database, as a zip | Inside each app's folder, e.g. `~/FarmLog/pb_data/backups` (on the Mac's own disk) | 3:00 am farm, 3:15 am shop, kept 14 days |
 | This one (restic) | Each app's whole data folder, including those zips | ServerBackup drive, encrypted | 3:45 am, kept up to a year |
-| Time Machine | The whole Mac (except big folders that don't need it) | TimeMachine space on the same drive | Every hour |
+| The rest of the Mac (restic) | Home folder, apps, settings and Docker's data | ServerBackup drive, encrypted | Right after the apps' data, kept up to a year |
+
+Time Machine was turned off in December 2026, and its backups were deleted. The nightly backup covers the same files.
+
+**What isn't in it**
+- **Files that are only in iCloud.** If macOS has moved a file to iCloud to save space, there's nothing on the Mac to copy. The log says how many were skipped. To include one, right-click it in Finder and choose **Download Now**.
+- Movies, shows and music in `~/ServerData/media`, caches, the Trash, and Docker's images (they can be downloaded or built again).
+- A few files only macOS itself can read, such as Wi-Fi and Bluetooth records. The log lists them.
+
+**This is the only backup, on one drive.** If that drive is lost or breaks, there's no second copy.
 
 3:45 am is after the apps' own zips are made, so the backup always holds a fresh, consistent copy, and it finishes before the nightly update restarts the apps at 4:10.
 
@@ -39,6 +49,8 @@ cd ~/Farm-event-tracker
 bash homeserver/backup/backup.sh
 bash homeserver/backup/enable-backup.sh
 ```
+
+Then let the nightly job read the whole Mac: **System Settings → Privacy & Security → Full Disk Access**, click **+**, press **Cmd+Shift+G**, type `/bin/bash`, add it and switch it on. Without this, only the apps' data and Docker's data are backed up, and you get a text about it.
 
 ## 2. Save the password somewhere safe (important)
 
@@ -68,24 +80,27 @@ All of these use the backup on the ServerBackup drive. First tell restic where i
 export RESTIC_REPOSITORY=/Volumes/ServerBackup/restic RESTIC_PASSWORD_FILE=~/ServerData/secrets/restic-password
 ```
 
-1. **See the backups** (one line per night):
+1. **See the backups:**
    `restic snapshots`
-2. **Get files back into a separate folder, without touching the live app:**
-   `restic restore latest --target ~/Desktop/restored --include ~/ShopLog/pb_data`
+   The tag says what each one holds: `nightly` is the apps' data, `mac` is the rest of the Mac, and `vault` is the password vault. Always give the tag with `latest`, as below, or you may get the wrong kind.
+2. **Get an app's files back into a separate folder, without touching the live app:**
+   `restic restore latest --tag nightly --target ~/Desktop/restored --include ~/ShopLog/pb_data`
    Use a snapshot's ID instead of `latest` for an older night. The files land in `~/Desktop/restored/Users/…`.
-3. **Put an app's data back** (only if the live data is lost or broken):
+3. **Get anything else back** (documents, settings, an app) into a separate folder. Put the file or folder you want at the end:
+   `restic restore latest:$HOME/AppHub/mac-snapshot --tag mac --target ~/Desktop/restored --include ~/Documents`
+4. **Put an app's data back** (only if the live data is lost or broken):
    1. Stop the app: `sudo launchctl bootout system /Library/LaunchDaemons/ca.roughcutdezigns.orders.plist` (the Farm Log is `ca.fehrgrownfarms.farmlog`).
    2. Rename the broken folder instead of deleting it: `mv ~/ShopLog/pb_data ~/ShopLog/pb_data-broken`
-   3. Restore it in place: `restic restore latest --target / --include ~/ShopLog/pb_data`
+   3. Restore it in place: `restic restore latest --tag nightly --target / --include ~/ShopLog/pb_data`
    4. Start the app again: `bash scripts/mac/setup.sh shop` (it keeps the restored data).
 
    Or, to go back to one of PocketBase's own nightly zips instead, use the app's admin dashboard: **Settings → Backups**.
 
-If the Mac mini itself is lost: set up a new Mac with [MAC-MINI-SETUP.md](MAC-MINI-SETUP.md), install restic, plug in the drive, save the password into `~/ServerData/secrets/restic-password`, and use step 3 above.
+If the Mac mini itself is lost: set up a new Mac with [MAC-MINI-SETUP.md](MAC-MINI-SETUP.md), install restic, plug in the drive, save the password into `~/ServerData/secrets/restic-password`, and use step 4 above for each app and step 3 for everything else. This backup can't rebuild a whole Mac in one go the way Time Machine could.
 
 ## When the drive gets full
 
-You'll get a text at 80%. The backup and Time Machine share the 500 GB drive: Time Machine is capped at 250 GB, so the backup always has the rest. When it fills:
+You'll get a text at 80%. The backup has the whole 500 GB drive. When it fills:
 
 1. Buy a bigger external drive: **at least 4 TB**, so there's room for photos and other services later.
 2. Ask Claude to move the backup to it (or format it as APFS with a **ServerBackup** volume, copy `/Volumes/ServerBackup/restic` across with Finder, and unplug the old drive).
@@ -99,4 +114,4 @@ You'll get a text at 80%. The backup and Time Machine share the 500 GB drive: Ti
 | Read the full history | `~/AppHub/logs/backup.log` |
 | Get a file back | See **Getting something back** above |
 | Turn the nightly backup off | `bash homeserver/backup/enable-backup.sh --off` (turn it on again by running it without `--off`) |
-| Unplug the drive | Eject **ServerBackup** and **TimeMachine** in Finder first. A night without the drive is skipped, and you get a text. |
+| Unplug the drive | Eject **ServerBackup** in Finder first. A night without the drive is skipped, and you get a text. |
